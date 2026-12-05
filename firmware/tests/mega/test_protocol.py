@@ -12,7 +12,7 @@ class MegaProtocol(unittest.TestCase):
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
         )
         self.addCleanup(self.close)
-        self.boot, = self.step("wait 1800")
+        self.boot, = self.step("wait 2500")
         self.seq = 0
 
     def close(self):
@@ -47,14 +47,14 @@ class MegaProtocol(unittest.TestCase):
     def test_handshake_and_errors(self):
         status = self.request({"getStatus": True})
         for name, expected in dict(status="ready", board="uno_r4", ble="none",
-                                   servoDriver="ok", servoDrivers=1, maxModules=5).items():
+                                   servoDriver="ok", servoDrivers=2, maxModules=10).items():
             self.assertEqual(self.boot[name], expected)
             self.assertEqual(status[name], expected)
         self.assertRegex(status["id"], r"^[0-9A-F]{6}$")
         self.assertEqual(status["id"], self.boot["id"])
         self.assertEqual(status["servoWriteFailures"], 0)
         self.assertEqual(self.request({"detectModules": True}), {"error": "module detection unsupported"})
-        self.assertEqual(self.request({"channel": 16, "value": 300}), {"error": "channel must be 0 to 15"})
+        self.assertEqual(self.request({"channel": 32, "value": 300}), {"error": "channel must be 0 to 31"})
         self.assertEqual(self.request({"other": True}), {"error": "unknown command"})
         self.step("send " + "a" * 256)
         self.assertEqual(self.step("wait 200"), [{"error": "command too long"}])
@@ -65,7 +65,7 @@ class MegaProtocol(unittest.TestCase):
     def test_gpio_and_legacy_layout(self):
         for offset in (0, 4):
             self.assertEqual(self.request({"setChannelOffset": offset}, 1200), {"status": "ok"})
-            self.assertEqual(self.request({"getStatus": True})["maxModules"], (15-offset)//3)
+            self.assertEqual(self.request({"getStatus": True})["maxModules"], (15-offset)//3 + 5)
             self.request({"channel": offset, "value": 307}, 100)
             self.request({"feederValue": 410}, 100)
             count, width, feeds, feeder_width = self.step("trace")[0]
@@ -79,8 +79,39 @@ class MegaProtocol(unittest.TestCase):
             self.step("wait 150")
             self.assertEqual(self.step("trace"), before)
 
+    def test_last_module_and_raw_spare(self):
+        self.step("pin L 4 0")  # D45 is module 10 IR
+        self.assertEqual(self.request({"readIR": True})["ir"], [False]*9 + [True])
+        self.request({"channel": 30, "value": 301})
+        self.request({"channel": 31, "value": 410}, 120)
+        pushes, width, spare, spare_width = self.step("expansion")[0]
+        self.assertGreater(pushes, 0)
+        self.assertGreater(spare, 0)
+        self.assertAlmostEqual(width, 1470, delta=12)
+        self.assertAlmostEqual(spare_width, 2002, delta=12)
+        self.request({"stop": True})
+        before = self.step("expansion")
+        self.step("wait 150")
+        self.assertEqual(self.step("expansion"), before)
+
+    def test_auxiliary_headers(self):
+        for pin in (0, 1, 14, 22, 32, 33, 36, 45, 46, 70):
+            self.assertEqual(self.request({"shieldPin": pin, "mode": "high"}, 100),
+                             {"error": "shield pin unavailable"})
+        for pin in (13, 19, 20, 21, 34, 35, 47, 53, *range(54, 70)):
+            for mode, level in (("high", 1), ("low", 0), ("pullup", 1)):
+                result = self.request({"shieldPin": pin, "mode": mode}, 100)
+                self.assertEqual(result, {"status": "ok", "shieldPin": pin, "level": level})
+        self.step("pin L 2 0")  # Twelfth sensor on D47
+        self.assertEqual(self.request({"shieldPin": 47})["level"], 0)
+        self.request({"shieldPin": 69, "mode": "high"})
+        self.request({"stop": True})
+        self.assertEqual(self.request({"shieldPin": 69, "mode": "high"}), {"error": "stopped"})
+        self.step("pin K 7 0")
+        self.assertEqual(self.request({"shieldPin": 69})["level"], 0)
+
     def test_sensor_feed_and_route(self):
-        self.assertEqual(self.request({"readIR": True}), {"status": "ok", "ir": [False]*5, "hopper": False})
+        self.assertEqual(self.request({"readIR": True}), {"status": "ok", "ir": [False]*10, "hopper": False})
         self.assertEqual(self.request({"feeder": True}), {"status": "ok", "detected": False, "empty": True})
         self.step("pin L 3 0")  # D46 hopper loaded
         self.send({"seq": 98, "feeder": True})
@@ -99,7 +130,7 @@ class MegaProtocol(unittest.TestCase):
         self.assertEqual(self.request({"test": True}), {
             "error": "module 2 sensor is blocked - clear the device before testing", "module": 2})
         self.step("pin C 0 1")
-        self.assertEqual(self.request({"test": True}, 18000), {"status": "test_complete"})
+        self.assertEqual(self.request({"test": True}, 34000), {"status": "test_complete"})
 
     def test_route_event_and_final_reply_share_sequence(self):
         self.step("pin C 1 0")

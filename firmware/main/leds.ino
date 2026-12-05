@@ -18,7 +18,11 @@
 // GPIO 14 on every board: free on the ESP32-S3 (IR uses 4-7, 15, 16, I2C
 // 8/9) and classic ESP32 (not strapping or flash); on the Uno R4 it's A0.
 
+#if defined(__AVR_ATmega2560__)
+constexpr uint8_t LED_DATA_PIN = megaShield::ledPin;
+#else
 #define LED_DATA_PIN 14
+#endif
 #define LED_STRIP_COUNT 1
 #define LEDS_PER_STRIP 8
 #define LED_COUNT (LED_STRIP_COUNT * LEDS_PER_STRIP)

@@ -113,14 +113,16 @@
 #define CHANNELS_PER_SERVO_DRIVER 16
 
 #if defined(__AVR_ATmega2560__)
+static_assert(megaShield::count <= MAX_SERVOS, "Insufficient Servo timer channels");
 Servo shieldServos[megaShield::count];
+constexpr bool secondServoDriverPresent = true;
 #else
 Adafruit_PWMServoDriver pwm = Adafruit_PWMServoDriver(SERVO_DRIVER_I2C_ADDR);
 Adafruit_PWMServoDriver pwm2 = Adafruit_PWMServoDriver(SECOND_SERVO_DRIVER_I2C_ADDR);
-#endif
 // Set from an I2C probe whenever the driver is (re)initialized, so modules on
 // the second board are only addressable while it answers.
 bool secondServoDriverPresent = false;
+#endif
 
 // Short, human-distinguishable ID identifying this specific physical board -
 // the same value regardless of which transport (Serial or BLE) a client
@@ -272,8 +274,9 @@ int moduleChannelOffset = 0;
 // IR sensor pins, one per module (active LOW: pin reads LOW when a card is
 // present).
 #if defined(__AVR_ATmega2560__)
-const int IR_PINS[MAX_MODULES] = {36, 37, 38, 39, 40, 41, 42, 43, 44, 45};
-#define IR_PIN_HOPPER 46
+constexpr auto& IR_PINS = megaShield::irPins;
+static_assert(sizeof(IR_PINS) == MAX_MODULES, "One IR header per module");
+constexpr uint8_t IR_PIN_HOPPER = megaShield::hopperPin;
 #elif defined(CONFIG_IDF_TARGET_ESP32S3)
 // ESP32-S3 pins avoid strapping (0, 3, 45, 46), the native USB D-/D+ pair
 // (19, 20), the default I2C pins used to
@@ -1839,6 +1842,14 @@ void runCommand(JsonDocument& doc, Print& reply);
 // any raw channel under test), so nothing keeps moving or holding.
 void emergencyStop() {
   emergencyStopped = true;
+#if defined(__AVR_ATmega2560__)
+  for (int pin = 2; pin <= megaShield::lastPin; ++pin) {
+    if (megaShield::isAuxiliary(pin) &&
+        (*portModeRegister(digitalPinToPort(pin)) & digitalPinToBitMask(pin))) {
+      pinMode(pin, INPUT);
+    }
+  }
+#endif
   cutAllServoSignals();
   for (int m = 1; m <= maxModuleForOffset(); m++) paddleOpenedAt[m - 1] = 0;
   servosReleased = true;
@@ -1963,6 +1974,36 @@ void pumpInput() {
 #endif
 }
 
+#if defined(__AVR_ATmega2560__)
+void handleShieldPin(JsonDocument& doc, Print& reply) {
+  int pin = doc["shieldPin"] | -1;
+  if (!megaShield::isAuxiliary(pin)) {
+    reply.println(F("{\"error\":\"shield pin unavailable\"}"));
+    return;
+  }
+  JsonVariantConst mode = doc["mode"];
+  if (mode == "high" || mode == "low") {
+    if (emergencyStopped) {
+      reply.println(F("{\"error\":\"stopped\"}"));
+      return;
+    }
+    digitalWrite(pin, mode == "high" ? HIGH : LOW);
+    pinMode(pin, OUTPUT);
+  } else if (mode == "input" || mode == "pullup") {
+    pinMode(pin, mode == "pullup" ? INPUT_PULLUP : INPUT);
+    delayMicroseconds(10);
+  } else if (!mode.isNull() && mode != "read") {
+    reply.println(F("{\"error\":\"invalid shield pin mode\"}"));
+    return;
+  }
+  reply.print(F("{\"status\":\"ok\",\"shieldPin\":"));
+  reply.print(pin);
+  reply.print(F(",\"level\":"));
+  reply.print(digitalRead(pin) == HIGH ? 1 : 0);
+  reply.println('}');
+}
+#endif
+
 void runCommand(JsonDocument& doc, Print& reply) {
   // {"getStatus": true} — report readiness/version on demand; see
   // PROTOCOL.md for why the app sends this on every connection.
@@ -1975,6 +2016,12 @@ void runCommand(JsonDocument& doc, Print& reply) {
   if (handleCloudCommand(doc, reply)) return;
 #endif
 
+#if defined(__AVR_ATmega2560__)
+  if (!doc["shieldPin"].isNull()) {
+    handleShieldPin(doc, reply);
+    return;
+  }
+#endif
   if (handleLedCommand(doc, reply)) return;
 
   // {"setName": "Kitchen sorter"} - see PROTOCOL.md. An empty name goes back
