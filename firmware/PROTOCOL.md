@@ -7,6 +7,8 @@ machine's firmware (`main/main.ino`), running on an Arduino Uno R4
 a serial connection to the device can drive it by following this spec
 — it does not assume any particular host language or application.
 
+The [Mega 2560 sensor-shield port](MEGA.md) implements the same USB protocol and reports the Uno R4 compatibility profile.
+
 ## Transport
 
 - **9600 baud**. Uno R4 uses native USB CDC serial; most ESP32

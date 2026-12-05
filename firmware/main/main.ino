@@ -2,14 +2,20 @@
 #define ARDUINOJSON_USE_DOUBLE 0
 #include <ArduinoJson.h>
 #include <EEPROM.h>
+#if defined(__AVR_ATmega2560__)
+#include <Servo.h>
+#include <avr/wdt.h>
+#include "mega_shield.h"
+#else
 #include <Wire.h>
 #include <ctype.h>
 #include <Adafruit_PWMServoDriver.h>
+#endif
 #include <Adafruit_NeoPixel.h>
 #if defined(ARDUINO_ARCH_ESP32)
 #include "esp_mac.h"
 #include "esp_system.h"
-#else
+#elif !defined(__AVR_ATmega2560__)
 #include <WDT.h>
 #endif
 
@@ -106,8 +112,12 @@
 #define SECOND_SERVO_DRIVER_I2C_ADDR 0x41
 #define CHANNELS_PER_SERVO_DRIVER 16
 
+#if defined(__AVR_ATmega2560__)
+Servo shieldServos[megaShield::count];
+#else
 Adafruit_PWMServoDriver pwm = Adafruit_PWMServoDriver(SERVO_DRIVER_I2C_ADDR);
 Adafruit_PWMServoDriver pwm2 = Adafruit_PWMServoDriver(SECOND_SERVO_DRIVER_I2C_ADDR);
+#endif
 // Set from an I2C probe whenever the driver is (re)initialized, so modules on
 // the second board are only addressable while it answers.
 bool secondServoDriverPresent = false;
@@ -261,7 +271,10 @@ int moduleChannelOffset = 0;
 
 // IR sensor pins, one per module (active LOW: pin reads LOW when a card is
 // present).
-#if defined(CONFIG_IDF_TARGET_ESP32S3)
+#if defined(__AVR_ATmega2560__)
+const int IR_PINS[MAX_MODULES] = {36, 37, 38, 39, 40, 41, 42, 43, 44, 45};
+#define IR_PIN_HOPPER 46
+#elif defined(CONFIG_IDF_TARGET_ESP32S3)
 // ESP32-S3 pins avoid strapping (0, 3, 45, 46), the native USB D-/D+ pair
 // (19, 20), the default I2C pins used to
 // wire the PCA9685 (8, 9 - see Wiring), the USB-UART bridge (43, 44), and
@@ -408,6 +421,8 @@ bool watchdogStarted = false;
 void feedWatchdog() {
 #if defined(ARDUINO_ARCH_ESP32)
   if (watchdogStarted) feedLoopWDT();
+#elif defined(__AVR_ATmega2560__)
+  wdt_reset();
 #else
   WDT.refresh();
 #endif
@@ -459,6 +474,15 @@ void captureResetReason() {
     case ESP_RST_JTAG: resetReason = "usb"; break;
     default: resetReason = "other"; break;
   }
+#elif defined(__AVR_ATmega2560__)
+  // The bootloader may have already cleared these flags.
+  uint8_t flags = MCUSR;
+  MCUSR = 0;
+  wdt_disable();
+  if (flags & _BV(WDRF)) resetReason = "watchdog";
+  else if (flags & _BV(BORF)) resetReason = "brownout";
+  else if (flags & _BV(EXTRF)) resetReason = "external";
+  else if (flags & _BV(PORF)) resetReason = "power_on";
 #else
   if (R_SYSTEM->RSTSR1_b.WDTRF || R_SYSTEM->RSTSR1_b.IWDTRF) {
     resetReason = "watchdog";
@@ -482,6 +506,8 @@ void startWatchdog() {
 #if defined(ARDUINO_ARCH_ESP32)
   enableLoopWDT();
   watchdogStarted = true;
+#elif defined(__AVR_ATmega2560__)
+  wdt_enable(WDTO_4S);
 #else
   WDT.begin(WATCHDOG_TIMEOUT_MS);
 #endif
@@ -955,6 +981,16 @@ int getFeederChannel() {
 unsigned long lastServoMoveAt = 0;
 bool servosReleased = false;
 
+#if defined(__AVR_ATmega2560__)
+void initServoDriver() {
+  for (uint8_t pin : megaShield::pins) {
+    digitalWrite(pin, LOW);
+    pinMode(pin, OUTPUT);
+  }
+}
+void ensureServoDriver() {}
+bool servoDriverPresent() { return true; }
+#else
 void configureI2c() {
   // Renesas' Wire ignores setWireTimeout's reset flag, so a timed-out
   // transaction leaves the peripheral wedged; recoverServoDriver() restarts
@@ -1014,6 +1050,8 @@ bool servoDriverPresent() {
   return present;
 }
 
+#endif
+
 const char* servoDriverStatus() {
   return servoDriverPresent() ? "ok" : "missing";
 }
@@ -1030,6 +1068,18 @@ unsigned long paddleOpenedAt[MAX_MODULES] = {0};
 unsigned long servoWriteFailures = 0;
 
 void writeServoChannel(int channel, uint16_t off) {
+#if defined(__AVR_ATmega2560__)
+  uint8_t slot = megaShield::slot(channel, moduleChannelOffset);
+  uint8_t pin = megaShield::pins[slot];
+  Servo& servo = shieldServos[slot];
+  if (off == 4096) {
+    if (servo.attached()) servo.detach();
+    digitalWrite(pin, LOW);
+  } else {
+    if (!servo.attached()) servo.attach(pin, 500, 2500);
+    servo.writeMicroseconds(megaShield::pulseUs(off));
+  }
+#else
   for (int attempt = 0; attempt < SERVO_WRITE_ATTEMPTS; attempt++) {
     if (attempt >= 2) recoverServoDriver();
     bool onSecondDriver = channel >= CHANNELS_PER_SERVO_DRIVER;
@@ -1038,6 +1088,7 @@ void writeServoChannel(int channel, uint16_t off) {
     if (driver.setPWM(driverChannel, 0, off) == 0) return;
     servoWriteFailures++;
   }
+#endif
 }
 
 int servoPulse(int pulse) {
@@ -1956,6 +2007,9 @@ void runCommand(JsonDocument& doc, Print& reply) {
       reply.println(F("{\"error\":\"channel offset must be 0 to 12\"}"));
       return;
     }
+#if defined(__AVR_ATmega2560__)
+    if (offset != moduleChannelOffset) cutAllServoSignals();
+#endif
     moduleChannelOffset = offset;
     setAllNeutral();
     reply.println(F("{\"status\":\"ok\"}"));
